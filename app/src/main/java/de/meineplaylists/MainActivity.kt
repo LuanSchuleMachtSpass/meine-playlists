@@ -46,7 +46,8 @@ class MainActivity : Activity() {
 
     // ---------- Seiten ----------
     private abstract class Page(val title: String) { var scroll = 0 }
-    private class RootPage : Page("Meine Musik")
+    private class RootPage : Page("Mediathek")
+    private class SearchPage : Page("Suche")
     private class OwnedPage : Page("Meine Playlists")
     private class FollowedPage : Page("Gefolgte Playlists")
     private class PlaylistPage(val pl: Playlist) : Page(pl.name)
@@ -55,8 +56,8 @@ class MainActivity : Activity() {
     private class AlbumsPage(title: String, var range: String) : Page(title)
     private class AlbumRecoPage : Page("Album-Empfehlungen")
     private class ArtistPage(val artist: Artist) : Page(artist.name)
-    private class DiscoverPage : Page("Empfehlungen")
-    private class StatsPage : Page("Deine Hördaten")
+    private class DiscoverPage : Page("Für dich")
+    private class StatsPage : Page("Hördaten")
     private class QueuePage : Page("Warteschlange")
     private class Mp3Page : Page("MP3s")
     private class SettingsPage : Page("Einstellungen")
@@ -72,8 +73,15 @@ class MainActivity : Activity() {
         val uri: String? = null,
         val dim: Boolean = false,
         val header: Boolean = false,
+        val cards: List<Card>? = null,
         val menu: (() -> Unit)? = null,
         val action: (() -> Unit)? = null,
+    )
+
+    /** Eine Cover-Karte in einer Zweier-Reihe (Alben, Playlists). */
+    private class Card(
+        val title: String, val sub: String?, val image: String?,
+        val menu: (() -> Unit)? = null, val action: () -> Unit,
     )
 
     private class SearchResult(val artists: List<Artist>, val tracks: List<Track>, val local: List<LocalSong>, val error: String?)
@@ -105,6 +113,8 @@ class MainActivity : Activity() {
 
     // ---------- Views ----------
     private lateinit var back: View
+    private lateinit var backLabel: TextView
+    private lateinit var nowBlur: ImageView
     private lateinit var headerTitle: TextView
     private lateinit var search: EditText
     private lateinit var list: ListView
@@ -158,6 +168,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         back = findViewById(R.id.back)
+        backLabel = findViewById(R.id.back_label)
+        nowBlur = findViewById(R.id.now_blur)
         headerTitle = findViewById(R.id.header_title)
         search = findViewById(R.id.search)
         list = findViewById(R.id.list)
@@ -181,8 +193,22 @@ class MainActivity : Activity() {
         npRepeat = findViewById(R.id.np_repeat)
         npVolume = findViewById(R.id.np_volume)
 
-        miniCover.roundCorners(10f)
-        npCover.roundCorners(18f)
+        miniCover.roundCorners(6f)
+        npCover.roundCorners(12f)
+        if (Build.VERSION.SDK_INT >= 31) {
+            nowBlur.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(90f, 90f, android.graphics.Shader.TileMode.CLAMP))
+        }
+        // feine, eingerückte Trennlinien wie in einer Mediathek-Liste
+        list.divider = android.graphics.drawable.InsetDrawable(
+            android.graphics.drawable.ColorDrawable(getColor(R.color.separator)), (82 * resources.displayMetrics.density).toInt(), 0, 0, 0,
+        )
+        list.dividerHeight = 1
+
+        val tabPages = listOf<Pair<Int, () -> Page>>(
+            R.id.tab_library to { RootPage() }, R.id.tab_foryou to { DiscoverPage() },
+            R.id.tab_stats to { StatsPage() }, R.id.tab_search to { SearchPage() },
+        )
+        tabPages.forEach { (id, make) -> findViewById<View>(id).setOnClickListener { switchTab(make()) } }
 
         remote = Remote(this, afterAction = {
             // zweimal nachsehen: schnell für die Anzeige, später zur Sicherheit
@@ -212,7 +238,8 @@ class MainActivity : Activity() {
         mini.setOnClickListener { openNow() }
         miniPlay.setOnClickListener { bounce(it); playPause() }
         findViewById<View>(R.id.mini_next).setOnClickListener { bounce(it); next() }
-        findViewById<View>(R.id.now_close).setOnClickListener { closeNow() }
+        findViewById<View>(R.id.now_grabber).setOnClickListener { closeNow() }
+        setupSwipeDown()
         findViewById<View>(R.id.now_queue).setOnClickListener { closeNow(); push(QueuePage()); loadQueue() }
         findViewById<View>(R.id.np_prev).setOnClickListener { bounce(it); prev() }
         findViewById<View>(R.id.np_next).setOnClickListener { bounce(it); next() }
@@ -290,7 +317,8 @@ class MainActivity : Activity() {
         when {
             nowOpen -> closeNow()
             stack.size > 1 -> goBack()
-            searchQuery.isNotEmpty() -> search.setText("")
+            current() is SearchPage && searchQuery.isNotEmpty() -> search.setText("")
+            current() !is RootPage -> switchTab(RootPage())
             else -> super.onBackPressed()
         }
     }
@@ -378,14 +406,60 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Hintergrund des Players: ab Android 12 das unscharfe Cover mit dunklem Schleier,
+     * auf älteren Geräten eine gedeckte Farbe aus dem Cover.
+     */
     private fun setMood(color: Int) {
-        if (color == currentMood) return
+        val target = if (Build.VERSION.SDK_INT >= 31) 0x8C000000.toInt() else (color and 0x00FFFFFF) or (0xF0 shl 24)
+        if (target == currentMood) return
         val from = currentMood
-        currentMood = color
-        ValueAnimator.ofObject(ArgbEvaluator(), from, color).apply {
+        currentMood = target
+        ValueAnimator.ofObject(ArgbEvaluator(), from, target).apply {
             duration = 500
             addUpdateListener { nowBg.setBackgroundColor(it.animatedValue as Int) }
             start()
+        }
+    }
+
+    private fun setBlur(bmp: android.graphics.Bitmap?) {
+        if (Build.VERSION.SDK_INT < 31) return
+        nowBlur.animate().cancel()
+        nowBlur.alpha = 0f
+        if (bmp == null) nowBlur.setImageDrawable(null) else nowBlur.setImageBitmap(bmp)
+        nowBlur.animate().alpha(1f).setDuration(400).start()
+    }
+
+    /** Cover wird kleiner, wenn pausiert, und wächst beim Abspielen – mit weicher Feder. */
+    private var coverPlaying: Boolean? = null
+    private fun animateCover(playing: Boolean) {
+        if (coverPlaying == playing) return
+        coverPlaying = playing
+        val s = if (playing) 1f else 0.82f
+        npCover.animate().scaleX(s).scaleY(s).setDuration(380)
+            .setInterpolator(android.view.animation.OvershootInterpolator(if (playing) 1.2f else 0.6f)).start()
+    }
+
+    /** Player mit dem Finger nach unten wegziehen. */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun setupSwipeDown() {
+        var startY = 0f
+        var dragging = false
+        nowView.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { startY = e.rawY; dragging = true; true }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (dragging) v.translationY = (e.rawY - startY).coerceAtLeast(0f)
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    if (v.translationY > v.height * 0.18f) closeNow()
+                    else v.animate().translationY(0f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
+                    true
+                }
+                else -> false
+            }
         }
     }
 
@@ -409,6 +483,24 @@ class MainActivity : Activity() {
         slideList(false)
     }
 
+    /** Tab wechseln: Stapel neu beginnen, weich einblenden. */
+    private fun switchTab(p: Page) {
+        hideKeyboard()
+        if (stack.size == 1 && current()::class == p::class) {
+            list.smoothScrollToPosition(0)
+            return
+        }
+        stack.clear()
+        stack.add(p)
+        render()
+        list.setSelection(0)
+        list.animate().cancel()
+        list.alpha = 0f
+        list.translationX = 0f
+        list.animate().alpha(1f).setDuration(180).start()
+        if (p is SearchPage) { search.requestFocus() }
+    }
+
     private fun resetToRoot() {
         stack.clear()
         stack.add(RootPage())
@@ -423,11 +515,32 @@ class MainActivity : Activity() {
     private fun render() {
         val page = current()
         headerTitle.text = page.title
-        back.visibility = if (stack.size > 1) View.VISIBLE else View.GONE
-        search.visibility = if (page is RootPage) View.VISIBLE else View.GONE
+        back.visibility = if (stack.size > 1) View.VISIBLE else View.INVISIBLE
+        if (stack.size > 1) backLabel.text = stack[stack.size - 2].title
+        search.visibility = if (page is SearchPage) View.VISIBLE else View.GONE
         mini.visibility = if (Auth.isLoggedIn(this) || local) View.VISIBLE else View.GONE
+        renderTabs()
         rows = rowsFor(page)
         adapter.notifyDataSetChanged()
+    }
+
+    private fun renderTabs() {
+        val root = stack.first()
+        val active = when (root) {
+            is DiscoverPage -> "foryou"
+            is StatsPage -> "stats"
+            is SearchPage -> "search"
+            else -> "library"
+        }
+        val on = getColor(R.color.accent)
+        val off = 0xFF8E8E93.toInt()
+        for (name in listOf("library", "foryou", "stats", "search")) {
+            val c = if (name == active) on else off
+            val icon = findViewById<ImageView>(resources.getIdentifier("tab_${name}_icon", "id", packageName))
+            val text = findViewById<TextView>(resources.getIdentifier("tab_${name}_text", "id", packageName))
+            icon.imageTintList = ColorStateList.valueOf(c)
+            text.setTextColor(c)
+        }
     }
 
     // Kachelfarben
@@ -444,7 +557,10 @@ class MainActivity : Activity() {
     private fun countText(n: Int) = if (n == 1) "1 Titel" else "$n Titel"
 
     private fun rowsFor(page: Page): List<Row> = when (page) {
-        is RootPage -> if (searchQuery.isNotBlank()) searchRows() else rootRows()
+        is RootPage -> rootRows()
+        is SearchPage -> if (searchQuery.isNotBlank()) searchRows() else listOf(
+            Row("Suche nach Songs, Künstlern und deinen MP3s", "Tippe oben ins Suchfeld", chevron = false, dim = true),
+        )
         is OwnedPage -> playlists?.filter { it.owned }?.let { pls ->
             if (pls.isEmpty()) listOf(Row("Keine eigenen Playlists", chevron = false, dim = true))
             else pls.map { p -> Row(p.name, countText(p.total), image = p.imageUrl, showImage = true) { push(PlaylistPage(p)) } }
@@ -496,33 +612,35 @@ class MainActivity : Activity() {
             out += Row("Einmal neu anmelden", "Nötig für die neuen Funktionen", R.drawable.ic_login, green) { openLogin() }
         }
         val pls = playlists
-        if (online && Auth.isLoggedIn(this)) {
-            out += Row("Lieblingssongs", "Alle Titel mit „Gefällt mir“", R.drawable.ic_heart, pink) {
-                push(ListPage("Lieblingssongs", "liked") { Spotify.likedTracks(it) })
+        val loggedIn = online && Auth.isLoggedIn(this)
+        if (loggedIn) {
+            out += Row("Playlists", null, R.drawable.ic_queue) { push(OwnedPage()); if (playlists == null) loadPlaylists() }
+            out += Row("Gefolgte Playlists", null, R.drawable.ic_people) { push(FollowedPage()); if (playlists == null) loadPlaylists() }
+            out += Row("Künstler", null, R.drawable.ic_mic) {
+                push(ArtistListPage("Künstler", "fav_artists") { Spotify.favoriteArtists(it) })
             }
-            out += Row("Lieblingskünstler", "Meistgehört und gefolgt", R.drawable.ic_mic, orange) {
-                push(ArtistListPage("Lieblingskünstler", "fav_artists") { Spotify.favoriteArtists(it) })
-            }
-            out += Row("Meine Playlists", pls?.count { it.owned }?.let { "$it Playlists" }, R.drawable.ic_queue, green) {
-                push(OwnedPage()); if (playlists == null) loadPlaylists()
-            }
-            out += Row("Gefolgte Playlists", pls?.count { !it.owned }?.let { "$it Playlists" }, R.drawable.ic_people, blue) {
-                push(FollowedPage()); if (playlists == null) loadPlaylists()
-            }
-            out += Row("Empfehlungen", "Neue Songs und Künstler für dich", R.drawable.ic_sparkle, violet) { push(DiscoverPage()) }
-            out += Row("Deine Hördaten", "Top 50 Songs, Künstler und Alben", R.drawable.ic_stats, orange) { push(StatsPage()) }
-            out += Row("Top-Alben", "Deine meistgehörten Alben", R.drawable.ic_album, violet) {
-                push(AlbumsPage("Top-Alben", "medium_term"))
-            }
-            out += Row("Album-Empfehlungen", "Alben, die du noch nicht kennst", R.drawable.ic_album, pink) {
-                push(AlbumRecoPage())
+            out += Row("Alben", null, R.drawable.ic_album) { push(AlbumsPage("Alben", "medium_term")) }
+            out += Row("Songs", null, R.drawable.ic_heart) { push(ListPage("Songs", "liked") { Spotify.likedTracks(it) }) }
+        }
+        out += Row("MP3s", null, R.drawable.ic_library) { openMp3s() }
+        out += Row("Offline-Musik", null, R.drawable.ic_cloud_off) { showOfflineInfo() }
+        out += Row("Einstellungen", null, R.drawable.ic_settings) { push(SettingsPage()) }
+
+        // Cover-Raster mit den eigenen Playlists, wie „Zuletzt hinzugefügt“
+        if (loggedIn) {
+            val own = pls?.filter { it.owned }
+            if (own == null) out += loadingRow()
+            else if (own.isNotEmpty()) {
+                out += header("Deine Playlists")
+                out += gridRows(own.take(8).map { p -> Card(p.name, countText(p.total), p.imageUrl) { push(PlaylistPage(p)) } })
             }
         }
-        out += Row("MP3s", "Musikdateien auf diesem Handy – auch offline", R.drawable.ic_library, teal) { openMp3s() }
-        out += Row("Offline-Musik von Spotify", "Deine Downloads ohne Internet", R.drawable.ic_cloud_off, grey) { showOfflineInfo() }
-        out += Row("Einstellungen", null, R.drawable.ic_settings, grey) { push(SettingsPage()) }
         return out
     }
+
+    /** Karten paarweise in Zweier-Reihen packen. */
+    private fun gridRows(cards: List<Card>): List<Row> =
+        cards.chunked(2).map { pair -> Row("", chevron = false, cards = pair) }
 
     private fun playRows(onPlay: () -> Unit, onShuffle: () -> Unit) = listOf(
         Row("Abspielen", null, R.drawable.ic_play_white, green, chevron = false) { onPlay() },
@@ -591,14 +709,23 @@ class MainActivity : Activity() {
         val albums = ts.filter { it.albumId != null && it.albumUri != null }.groupBy { it.albumId!! }
             .values.sortedByDescending { it.size }
         if (albums.isEmpty()) return listOf(switch, Row("Noch keine Alben", chevron = false, dim = true))
-        return listOf(switch) + albums.mapIndexed { i, group ->
+        return listOf(switch) + gridRows(albums.mapIndexed { i, group ->
             val t = group.first()
-            Row(
+            Card(
                 "${i + 1}. ${t.albumName ?: "Album"}",
-                listOfNotNull(t.artists.firstOrNull()?.name, if (group.size == 1) "1 Top-Song" else "${group.size} Top-Songs").joinToString(" · "),
-                image = t.albumImage ?: t.imageUrl, showImage = true, chevron = false,
+                t.artists.firstOrNull()?.name,
+                t.albumImage ?: t.imageUrl,
+                menu = { t.artists.firstOrNull()?.let { a -> albumMenu(t.albumName ?: "Album", t.albumUri!!, a) } },
             ) { playContext(t.albumUri!!, false, null) }
-        }
+        })
+    }
+
+    private fun albumMenu(name: String, uri: String, artist: Artist?) {
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        items += "Album abspielen" to { playContext(uri, false, null) }
+        items += "Album zufällig" to { playContext(uri, true, null) }
+        artist?.let { ar -> items += "Zum Künstler: ${ar.name}" to { push(ArtistPage(ar)) } }
+        AlertDialog.Builder(this).setTitle(name).setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.show()
     }
 
     private fun statsRows(): List<Row> {
@@ -643,6 +770,18 @@ class MainActivity : Activity() {
             out += shown.map { a -> Row(a.name, "Arbeitet mit Künstlern, die du magst", R.drawable.ic_mic, violet) { push(ArtistPage(a)) } }
             if (d.newArtists.size > PREVIEW) out += moreRow(moreArtists, d.newArtists.size) { moreArtists = !moreArtists; render() }
         }
+        // Album-Empfehlungen als Cover-Raster
+        val albums = albumReco
+        if (albums == null) loadAlbumReco()
+        else if (albums.isNotEmpty()) {
+            out += header("Alben für dich")
+            out += gridRows(albums.take(4).map { a ->
+                Card(a.name, a.artist?.name, a.imageUrl, menu = { albumMenu(a.name, a.uri, a.artist) }) {
+                    playContext(a.uri, false, null)
+                }
+            })
+            if (albums.size > 4) out += Row("Alle Album-Empfehlungen", "${albums.size} Alben", R.drawable.ic_album) { push(AlbumRecoPage()) }
+        }
         out += header("Mehr")
         out += Row("Wiederentdecken", "Früher oft gehört, zuletzt kaum", R.drawable.ic_history, blue) {
             push(ListPage("Wiederentdecken", "rediscover") { Spotify.rediscover(it) })
@@ -664,20 +803,12 @@ class MainActivity : Activity() {
         val out = ArrayList<Row>()
         out += header("Alben von Künstlern, die du hörst – und ähnlichen")
         val shown = if (moreAlbums) albums else albums.take(PREVIEW_ALBUMS)
-        out += shown.map { a ->
-            Row(
-                a.name, listOfNotNull(a.artist?.name, a.year).joinToString(" · "),
-                image = a.imageUrl, showImage = true, chevron = false,
-                menu = {
-                    val items = ArrayList<Pair<String, () -> Unit>>()
-                    items += "Album abspielen" to { playContext(a.uri, false, null) }
-                    items += "Album zufällig" to { playContext(a.uri, true, null) }
-                    a.artist?.let { ar -> items += "Zum Künstler: ${ar.name}" to { push(ArtistPage(ar)) } }
-                    AlertDialog.Builder(this).setTitle(a.name)
-                        .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }.show()
-                },
+        out += gridRows(shown.map { a ->
+            Card(
+                a.name, listOfNotNull(a.artist?.name, a.year).joinToString(" · "), a.imageUrl,
+                menu = { albumMenu(a.name, a.uri, a.artist) },
             ) { playContext(a.uri, false, null) }
-        }
+        })
         if (albums.size > PREVIEW_ALBUMS) out += moreRow(moreAlbums, albums.size) { moreAlbums = !moreAlbums; render() }
         out += Row("Neu laden", "Andere Vorschläge", R.drawable.ic_sparkle, grey, chevron = false) {
             albumReco = null; moreAlbums = false; render()
@@ -791,11 +922,11 @@ class MainActivity : Activity() {
         handler.removeCallbacks(searchRunnable)
         if (searchQuery.isEmpty()) {
             searchResult = null
-            if (current() is RootPage) render()
+            if (current() is SearchPage) render()
             return
         }
         if (searchQuery.length >= 2) handler.postDelayed(searchRunnable, 450)
-        if (current() is RootPage) render()
+        if (current() is SearchPage) render()
     }
 
     private fun runSearch(q: String) {
@@ -816,7 +947,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 SearchResult(emptyList(), emptyList(), localMatches, errorText(e))
             }
-            ui { if (seq == searchSeq && current() is RootPage) { searchResult = r; render() } }
+            ui { if (seq == searchSeq && current() is SearchPage) { searchResult = r; render() } }
         }
     }
 
@@ -1139,7 +1270,8 @@ class MainActivity : Activity() {
         val song = LocalPlayerService.current()
         val playing = isPlayingNow()
         miniPlay.setImageResource(if (playing) R.drawable.ic_pause_white else R.drawable.ic_play_white)
-        npPlay.setImageResource(if (playing) R.drawable.ic_pause_dark else R.drawable.ic_play_dark)
+        npPlay.setImageResource(if (playing) R.drawable.ic_pause_white else R.drawable.ic_play_white)
+        animateCover(playing)
         when {
             song != null -> { miniTitle.text = song.title; miniSub.text = song.artist; Images.load(miniCover, null) }
             np == null -> { miniTitle.text = "Nichts wird abgespielt"; miniSub.text = "Wähle eine Playlist oder einen Song"; Images.load(miniCover, null) }
@@ -1159,7 +1291,7 @@ class MainActivity : Activity() {
                 npArtist.text = song.artist
                 nowSource.text = "MP3 auf diesem Handy"
                 coverKey = "local"
-                if (lastCoverKey != coverKey) { Images.load(npCover, null); setMood(0xFF123A3A.toInt()) }
+                if (lastCoverKey != coverKey) { Images.load(npCover, null); setBlur(null); setMood(0xFF123A3A.toInt()) }
                 npVolume.isEnabled = false
             }
             n == null -> {
@@ -1167,7 +1299,7 @@ class MainActivity : Activity() {
                 npArtist.text = "Wähle eine Playlist oder einen Song"
                 nowSource.text = "Jetzt läuft"
                 coverKey = null
-                Images.load(npCover, null)
+                if (lastCoverKey != null) { Images.load(npCover, null); setBlur(null) }
                 setMood(0xFF1B1B1E.toInt())
                 npVolume.isEnabled = false
             }
@@ -1176,7 +1308,7 @@ class MainActivity : Activity() {
                 npArtist.text = n.subtitle
                 nowSource.text = n.deviceName?.let { "Spielt auf $it" } ?: "Jetzt läuft"
                 coverKey = n.bigImageUrl ?: n.imageUrl
-                if (lastCoverKey != coverKey) Images.load(npCover, coverKey) { bmp -> setMood(Images.moodColor(bmp)) }
+                if (lastCoverKey != coverKey) Images.load(npCover, coverKey) { bmp -> setBlur(bmp); setMood(Images.moodColor(bmp)) }
                 if (!userDraggingVolume) n.volume?.let { npVolume.progress = it }
                 npVolume.isEnabled = n.volume != null
             }
@@ -1336,13 +1468,40 @@ class MainActivity : Activity() {
         override fun getCount() = rows.size
         override fun getItem(position: Int) = rows[position]
         override fun getItemId(position: Int) = position.toLong()
-        override fun isEnabled(position: Int) = rows.getOrNull(position)?.let { !it.header } ?: false
+        override fun isEnabled(position: Int) = rows.getOrNull(position)?.let { !it.header && it.cards == null } ?: false
+        override fun getViewTypeCount() = 2
+        override fun getItemViewType(position: Int) = if (rows.getOrNull(position)?.cards != null) 1 else 0
+
+        /** Zweier-Reihe mit Cover-Karten. */
+        private fun gridView(row: Row, convertView: View?, parent: ViewGroup): View {
+            val v = convertView ?: LayoutInflater.from(parent.context).inflate(R.layout.item_grid, parent, false).also {
+                it.findViewById<View>(R.id.card1_img).roundCorners(8f)
+                it.findViewById<View>(R.id.card2_img).roundCorners(8f)
+            }
+            val cards = row.cards ?: emptyList()
+            listOf(
+                Triple(R.id.card1, R.id.card1_img, R.id.card1_title) to R.id.card1_sub,
+                Triple(R.id.card2, R.id.card2_img, R.id.card2_title) to R.id.card2_sub,
+            ).forEachIndexed { i, (ids, subId) ->
+                val box = v.findViewById<View>(ids.first)
+                val c = cards.getOrNull(i)
+                if (c == null) { box.visibility = View.INVISIBLE; box.setOnClickListener(null); return@forEachIndexed }
+                box.visibility = View.VISIBLE
+                v.findViewById<TextView>(ids.third).text = c.title
+                v.findViewById<TextView>(subId).apply { text = c.sub ?: ""; visibility = if (c.sub.isNullOrBlank()) View.GONE else View.VISIBLE }
+                Images.load(v.findViewById(ids.second), c.image)
+                box.setOnClickListener { bounce(it); c.action() }
+                box.setOnLongClickListener { c.menu?.invoke(); c.menu != null }
+            }
+            return v
+        }
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val v = convertView ?: LayoutInflater.from(parent.context).inflate(R.layout.item_row, parent, false).also {
-                it.findViewById<View>(R.id.icon).roundCorners(10f)
-            }
             val row = rows[position]
+            if (row.cards != null) return gridView(row, convertView, parent)
+            val v = convertView ?: LayoutInflater.from(parent.context).inflate(R.layout.item_row, parent, false).also {
+                it.findViewById<View>(R.id.icon).roundCorners(6f)
+            }
             val playingNow = LocalPlayerService.current()?.let { "local:${it.id}" } ?: np?.trackUri
             val playing = row.uri != null && row.uri == playingNow
             val title = v.findViewById<TextView>(R.id.title)
@@ -1352,11 +1511,14 @@ class MainActivity : Activity() {
 
             title.text = row.title
             if (row.header) {
-                title.textSize = 13f
-                title.setTextColor(getColor(R.color.text2))
-                v.minimumHeight = (40 * dp).toInt()
+                // Abschnittsüberschrift: groß und fett
+                title.textSize = 21f
+                title.setTypeface(null, android.graphics.Typeface.BOLD)
+                title.setTextColor(0xFFFFFFFF.toInt())
+                v.minimumHeight = (52 * dp).toInt()
             } else {
-                title.textSize = 16f
+                title.setTypeface(null, android.graphics.Typeface.NORMAL)
+                title.textSize = if (row.icon != 0 && row.sub == null) 19f else 16f
                 title.setTextColor(
                     when {
                         row.dim -> 0xFF6A6A72.toInt()
@@ -1375,10 +1537,12 @@ class MainActivity : Activity() {
                     icon.visibility = View.VISIBLE
                     icon.tag = null
                     icon.alpha = 1f
-                    icon.setBackgroundResource(R.drawable.tile_bg)
-                    icon.backgroundTintList = ColorStateList.valueOf(row.tint)
+                    // schlichtes rotes Symbol ohne Kachel
+                    icon.background = null
+                    icon.backgroundTintList = null
+                    icon.imageTintList = ColorStateList.valueOf(getColor(R.color.accent))
                     icon.scaleType = ImageView.ScaleType.FIT_CENTER
-                    val pad = (13 * dp).toInt()
+                    val pad = (12 * dp).toInt()
                     icon.setPadding(pad, pad, pad, pad)
                     icon.setImageResource(row.icon)
                 }
@@ -1386,6 +1550,7 @@ class MainActivity : Activity() {
                     icon.visibility = View.VISIBLE
                     icon.setBackgroundColor(getColor(R.color.surface))
                     icon.backgroundTintList = null
+                    icon.imageTintList = null
                     icon.scaleType = ImageView.ScaleType.CENTER_CROP
                     icon.setPadding(0, 0, 0, 0)
                     Images.load(icon, row.image)

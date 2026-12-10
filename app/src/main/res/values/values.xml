@@ -2,12 +2,13 @@
 <resources>
     <string name="app_name">Lite Player</string>
 
-    <color name="bg">#0F0F10</color>
-    <color name="surface">#1B1B1E</color>
+    <color name="bg">#000000</color>
+    <color name="surface">#1C1C1E</color>
     <color name="text">#FFFFFF</color>
-    <color name="text2">#A0A0A8</color>
-    <color name="accent">#3DDC97</color>
-    <color name="on_accent">#0F0F10</color>
+    <color name="text2">#8E8E93</color>
+    <color name="accent">#FA2D48</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="separator">#2C2C2E</color>
 
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
         <item name="android:colorAccent">@color/accent</item>
@@ -15,12 +16,32 @@
         <item name="android:colorPrimaryDark">@color/bg</item>
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:statusBarColor">@color/bg</item>
-        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">#0A0A0A</item>
         <item name="android:textColorPrimary">@color/text</item>
         <item name="android:textColorSecondary">@color/text2</item>
         <item name="android:alertDialogTheme">@style/DialogTheme</item>
     </style>
     <style name="DialogTheme" parent="android:Theme.Material.Dialog.Alert">
         <item name="android:colorAccent">@color/accent</item>
+    </style>
+
+    <!-- Tab-Leiste unten -->
+    <style name="Tab">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:gravity">center</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:background">?android:attr/selectableItemBackgroundBorderless</item>
+    </style>
+    <style name="TabIcon">
+        <item name="android:layout_width">24dp</item>
+        <item name="android:layout_height">24dp</item>
+    </style>
+    <style name="TabText">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">2dp</item>
+        <item name="android:textSize">10sp</item>
     </style>
 </resources>

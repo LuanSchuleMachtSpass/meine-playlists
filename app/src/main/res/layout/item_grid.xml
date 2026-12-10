@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Zwei Cover-Karten nebeneinander (Alben, Playlists) -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:paddingStart="12dp" android:paddingTop="6dp"
+    android:paddingEnd="12dp" android:paddingBottom="10dp">
+    <LinearLayout android:id="@+id/card1" android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:layout_weight="1"
+        android:background="?android:attr/selectableItemBackground" android:orientation="vertical">
+        <de.meineplaylists.SquareImageView android:id="@+id/card1_img" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:background="@color/surface" android:scaleType="centerCrop" />
+        <TextView android:id="@+id/card1_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="6dp" android:ellipsize="end" android:singleLine="true"
+            android:textColor="@color/text" android:textSize="14sp" />
+        <TextView android:id="@+id/card1_sub" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:ellipsize="end" android:singleLine="true" android:textColor="@color/text2" android:textSize="13sp" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/card2" android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_marginStart="6dp" android:layout_marginEnd="6dp" android:layout_weight="1"
+        android:background="?android:attr/selectableItemBackground" android:orientation="vertical">
+        <de.meineplaylists.SquareImageView android:id="@+id/card2_img" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:background="@color/surface" android:scaleType="centerCrop" />
+        <TextView android:id="@+id/card2_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="6dp" android:ellipsize="end" android:singleLine="true"
+            android:textColor="@color/text" android:textSize="14sp" />
+        <TextView android:id="@+id/card2_sub" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:ellipsize="end" android:singleLine="true" android:textColor="@color/text2" android:textSize="13sp" />
+    </LinearLayout>
+</LinearLayout>
